@@ -50,35 +50,35 @@ splitGen :: RandomGen g => g -> (g, g)
 splitGen = split
 #endif
 
-data BiGen next where
-  BiGen :: Gen t -> Maybe (Gen t) -> Float -> (t -> next) -> BiGen next
-  Annotate :: Text -> AntiGen t -> (t -> next) -> BiGen next
-  Reweigh :: (Float -> Float) -> AntiGen t -> (t -> next) -> BiGen next
+data AntiGenF next where
+  DecisionPoint :: Gen t -> Maybe (Gen t) -> Float -> (t -> next) -> AntiGenF next
+  Annotate :: Text -> AntiGen t -> (t -> next) -> AntiGenF next
+  Reweigh :: (Float -> Float) -> AntiGen t -> (t -> next) -> AntiGenF next
 
-instance Functor BiGen where
-  fmap f (BiGen p n w c) = BiGen p n w $ f . c
+instance Functor AntiGenF where
+  fmap f (DecisionPoint p n w c) = DecisionPoint p n w $ f . c
   fmap f (Annotate ann inner c) = Annotate ann inner $ f . c
   fmap f (Reweigh g inner c) = Reweigh g inner $ f . c
 
-newtype AntiGen a = AntiGen (F BiGen a)
-  deriving (Functor, Applicative, Monad, MonadFree BiGen)
+newtype AntiGen a = AntiGen (F AntiGenF a)
+  deriving (Functor, Applicative, Monad, MonadFree AntiGenF)
 
 mapGen :: (forall x. Gen x -> Gen x) -> AntiGen a -> AntiGen a
 mapGen f (AntiGen (F m)) = m pure $ \case
-  BiGen pos neg w c -> wrap $ BiGen (f pos) (f <$> neg) w c
+  DecisionPoint pos neg w c -> wrap $ DecisionPoint (f pos) (f <$> neg) w c
   Annotate ann inner c -> wrap $ Annotate ann (mapGen f inner) c
   Reweigh g inner c -> wrap $ Reweigh g (mapGen f inner) c
 
 instance MonadGen AntiGen where
-  liftGen g = AntiGen $ F $ \p b -> b $ BiGen g Nothing 1 p
+  liftGen g = AntiGen $ F $ \p b -> b $ DecisionPoint g Nothing 1 p
   variant n = mapGen (variant n)
-  sized f = wrap $ BiGen (f <$> getSize) Nothing 1 id
+  sized f = wrap $ DecisionPoint (f <$> getSize) Nothing 1 id
   resize n m = mapGen (resize n) m
   choose = liftGen . choose
 
 mkAntiGen :: Gen a -> Gen a -> AntiGen a
 mkAntiGen active alt =
-  AntiGen $ F $ \p b -> b $ BiGen (p <$> active) (Just $ p <$> alt) 1 id
+  AntiGen $ F $ \p b -> b $ DecisionPoint (p <$> active) (Just $ p <$> alt) 1 id
 
 -- | Wrap an AntiGen with an annotation
 withAnnotation :: Text -> AntiGen a -> AntiGen a
@@ -87,8 +87,8 @@ withAnnotation ann inner = wrap $ Annotate ann inner pure
 withScaledWeight :: (Float -> Float) -> AntiGen a -> AntiGen a
 withScaledWeight rw inner = wrap $ Reweigh rw inner pure
 
-data DecisionPoint next where
-  DecisionPoint ::
+data PartialGenF next where
+  PartialGenF ::
     { dpValue :: t
     , dpActiveGen :: Gen t
     , dpAlternativeGen :: Maybe (Gen t)
@@ -96,16 +96,16 @@ data DecisionPoint next where
     , dpWeight :: Float
     , dpContinuation :: t -> next
     } ->
-    DecisionPoint next
+    PartialGenF next
 
-instance Functor DecisionPoint where
-  fmap f (DecisionPoint v p n a w c) = DecisionPoint v p n a w $ f . c
+instance Functor PartialGenF where
+  fmap f (PartialGenF v p n a w c) = PartialGenF v p n a w $ f . c
 
-continue :: DecisionPoint next -> next
-continue DecisionPoint {..} = dpContinuation dpValue
+continue :: PartialGenF next -> next
+continue PartialGenF {..} = dpContinuation dpValue
 
-newtype PartialGen a = PartialGen (F DecisionPoint a)
-  deriving (Functor, Applicative, Monad, MonadFree DecisionPoint)
+newtype PartialGen a = PartialGen (F PartialGenF a)
+  deriving (Functor, Applicative, Monad, MonadFree PartialGenF)
 
 evalToPartial :: AntiGen a -> Gen (PartialGen a)
 evalToPartial (AntiGen (F m)) = MkGen $ \qcGen sz ->
@@ -115,41 +115,40 @@ evalToPartial (AntiGen (F m)) = MkGen $ \qcGen sz ->
     kp x _ _ _ _ = pure x
 
     kf ::
-      BiGen (Seq Text -> (Float -> Float) -> QCGen -> Int -> PartialGen a) ->
+      AntiGenF (Seq Text -> (Float -> Float) -> QCGen -> Int -> PartialGen a) ->
       Seq Text ->
       (Float -> Float) ->
       QCGen ->
       Int ->
       PartialGen a
-    kf (BiGen activeGen altGen w cont) path rw qcGen sz =
-      let (qcGenValue, qcGenCont) = splitGen qcGen
-          value = unGen activeGen qcGenValue sz
-       in wrap $
-            DecisionPoint
-              { dpValue = value
-              , dpActiveGen = activeGen
-              , dpAlternativeGen = altGen
-              , dpAnnotation = path
-              , dpWeight = rw w
-              , dpContinuation = \v -> cont v path rw qcGenCont sz
-              }
-    kf (Annotate ann (AntiGen (F inner)) cont) path rw qcGen sz = do
+    kf step path rw qcGen sz =
       let (qcGenInner, qcGenCont) = splitGen qcGen
-      t <- inner kp kf (path :|> ann) rw qcGenInner sz
-      cont t path rw qcGenCont sz
-    kf (Reweigh g (AntiGen (F inner)) cont) path rw qcGen sz = do
-      let (qcGenInner, qcGenCont) = splitGen qcGen
-      t <- inner kp kf path (rw . g) qcGenInner sz
-      cont t path rw qcGenCont sz
+       in case step of
+            DecisionPoint activeGen altGen w cont ->
+              wrap $
+                PartialGenF
+                  { dpValue = unGen activeGen qcGenInner sz
+                  , dpActiveGen = activeGen
+                  , dpAlternativeGen = altGen
+                  , dpAnnotation = path
+                  , dpWeight = rw w
+                  , dpContinuation = \v -> cont v path rw qcGenCont sz
+                  }
+            Annotate ann (AntiGen (F inner)) cont -> do
+              t <- inner kp kf (path :|> ann) rw qcGenInner sz
+              cont t path rw qcGenCont sz
+            Reweigh g (AntiGen (F inner)) cont -> do
+              t <- inner kp kf path (rw . g) qcGenInner sz
+              cont t path rw qcGenCont sz
 
 countDecisionPoints :: PartialGen a -> Int
-countDecisionPoints (PartialGen (F m)) = m (const 0) $ \dp@DecisionPoint {..} ->
+countDecisionPoints (PartialGen (F m)) = m (const 0) $ \dp@PartialGenF {..} ->
   case dpAlternativeGen of
     Just _ -> succ $ continue dp
     Nothing -> continue dp
 
 totalWeight :: PartialGen a -> Float
-totalWeight (PartialGen (F m)) = m (const 0) $ \dp@DecisionPoint {..} ->
+totalWeight (PartialGen (F m)) = m (const 0) $ \dp@PartialGenF {..} ->
   case dpAlternativeGen of
     Just _ -> continue dp + dpWeight
     Nothing -> continue dp
@@ -188,10 +187,10 @@ zapAt cutoffWeight (PartialGen (F m)) = MkGen $ \qcGen sz ->
     kf ::
       QCGen ->
       Int ->
-      DecisionPoint (Maybe Float -> ZapResult (PartialGen a)) ->
+      PartialGenF (Maybe Float -> ZapResult (PartialGen a)) ->
       Maybe Float ->
       ZapResult (PartialGen a)
-    kf qcGen sz DecisionPoint {..} mn =
+    kf qcGen sz PartialGenF {..} mn =
       case dpAlternativeGen of
         Just altGen
           | Just n <- mn
@@ -200,7 +199,7 @@ zapAt cutoffWeight (PartialGen (F m)) = MkGen $ \qcGen sz ->
                 { zrValue =
                     let newValue = unGen altGen qcGen sz
                      in wrap $
-                          DecisionPoint
+                          PartialGenF
                             { dpValue = newValue
                             , dpActiveGen = altGen
                             , dpAlternativeGen = Nothing
@@ -219,7 +218,7 @@ zapAt cutoffWeight (PartialGen (F m)) = MkGen $ \qcGen sz ->
            in ZapResult
                 { zrValue =
                     wrap $
-                      DecisionPoint
+                      PartialGenF
                         { dpContinuation = \v -> zrValue (dpContinuation v n')
                         , ..
                         }
