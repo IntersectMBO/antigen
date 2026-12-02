@@ -6,7 +6,9 @@
 
 module Main (main) where
 
-import Control.Monad (replicateM)
+import Control.Applicative (Alternative (..), asum)
+import Control.Monad (guard, replicateM)
+import Control.Monad.Free.Church (fromF)
 import Data.Data (Proxy (..))
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -33,12 +35,16 @@ import Test.AntiGen (
   (||!),
  )
 import Test.AntiGen.Internal (
+  PartialGen (..),
+  ZapAttempt (..),
+  ZapFailureReason (..),
   ZapResult (..),
   countDecisionPoints,
   evalToPartial,
   prettyZapResult,
   withAnnotation,
   zapAntiGenResult,
+  zapLastValue,
  )
 import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldSatisfy)
 import Test.Hspec.Golden (Golden (..))
@@ -166,6 +172,21 @@ annotationThenDecision = do
   a <- withAnnotation "annotated" antiPositive
   b <- antiPositive -- should have empty annotation
   pure (a, b)
+
+decisionPoints :: AntiGen a -> Gen Int
+decisionPoints g = countDecisionPoints . fromF . unPartialGen <$> evalToPartial g
+
+attemptsOf :: ZapResult a -> [ZapAttempt a]
+attemptsOf (ZapResult _ attempts) = attempts
+attemptsOf ZapInitFailed = []
+
+-- | Number of zaps that succeeded
+zapCount :: ZapResult a -> Int
+zapCount res = length [() | ZapAttempt (Right _) _ <- attemptsOf res]
+
+-- | Annotation paths of the zaps that succeeded, leaving out unannotated ones
+zapAnnotations :: ZapResult a -> [NonEmpty T.Text]
+zapAnnotations res = [a :| as | ZapAttempt (Right _) (a : as) <- attemptsOf res]
 
 noneOf :: [Bool] -> Property
 noneOf [] = property True
@@ -368,26 +389,26 @@ withAnnotationSpec =
     prop "annotation is captured in ZapResult when zapped" $ do
       result <- zapAntiGenResult 1 annotatedPositive
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          zrAnnotation result === ["must be positive" :| []]
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          zapAnnotations result === ["must be positive" :| []]
     prop "no annotation in ZapResult when not zapped (n=0)" $ do
       result <- zapAntiGenResult 0 annotatedPositive
-      pure $ zrAnnotation result === []
+      pure $ zapAnnotations result === []
     prop "multiple annotations collected when zapping multiple points" $ do
       result <- zapAntiGenResult 2 annotatedTuple
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          length (zrAnnotation result) === 2
-            .&&. ("first positive" :| []) `elem` zrAnnotation result
-            .&&. ("second positive" :| []) `elem` zrAnnotation result
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          length (zapAnnotations result) === 2
+            .&&. ("first positive" :| []) `elem` zapAnnotations result
+            .&&. ("second positive" :| []) `elem` zapAnnotations result
     prop "single zap of composed annotated generator gets one annotation" $ do
       result <- zapAntiGenResult 1 annotatedTuple
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          length (zrAnnotation result) === 1
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          length (zapAnnotations result) === 1
     prop "non-annotated (|!) produces empty annotation list" $ do
       result <- zapAntiGenResult 1 antiGenPositive
-      pure $ zrAnnotation result === []
+      pure $ zapAnnotations result === []
     prop "nested withAnnotation produces hierarchical path" $ do
       let nested =
             withAnnotation "foo" $
@@ -395,62 +416,121 @@ withAnnotationSpec =
                 (getPositive @Int <$> arbitrary) |! (getNonPositive <$> arbitrary)
       result <- zapAntiGenResult 1 nested
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          zrAnnotation result === ["foo" :| ["bar"]]
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          zapAnnotations result === ["foo" :| ["bar"]]
     prop "withAnnotation on unannotated produces single-element path" $ do
       let annotated = withAnnotation "outer" $ (getPositive @Int <$> arbitrary) |! (getNonPositive <$> arbitrary)
       result <- zapAntiGenResult 1 annotated
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          zrAnnotation result === ["outer" :| []]
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          zapAnnotations result === ["outer" :| []]
     prop "complexAnnotations: zapping both points shows hierarchical paths" $ do
       result <- zapAntiGenResult 2 complexAnnotations
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          length (zrAnnotation result) === 2
-            .&&. ("root" :| ["a"]) `elem` zrAnnotation result
-            .&&. ("root" :| ["b"]) `elem` zrAnnotation result
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          length (zapAnnotations result) === 2
+            .&&. ("root" :| ["a"]) `elem` zapAnnotations result
+            .&&. ("root" :| ["b"]) `elem` zapAnnotations result
     prop "annotatedEither: sum type branches have correct paths" $ do
       result <- zapAntiGenResult 1 annotatedEither
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          (zrAnnotation result === ["either" :| ["left"]])
-            .||. (zrAnnotation result === ["either" :| ["right"]])
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          (zapAnnotations result === ["either" :| ["left"]])
+            .||. (zapAnnotations result === ["either" :| ["right"]])
     prop "deeplyNested: three-level path captured" $ do
       result <- zapAntiGenResult 1 deeplyNested
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          zrAnnotation result === ["level1" :| ["level2", "level3"]]
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          zapAnnotations result === ["level1" :| ["level2", "level3"]]
     prop "mixedAnnotations: only annotated points produce annotations" $ do
       result <- zapAntiGenResult 3 mixedAnnotations
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
           -- 3 decision points zapped, but only 2 have annotations
-          zrZapped result === 3
-            .&&. length (zrAnnotation result) === 2
-            .&&. ("first" :| []) `elem` zrAnnotation result
-            .&&. ("third" :| []) `elem` zrAnnotation result
+          zapCount result === 3
+            .&&. length (zapAnnotations result) === 2
+            .&&. ("first" :| []) `elem` zapAnnotations result
+            .&&. ("third" :| []) `elem` zapAnnotations result
     prop "siblingScopes: siblings don't inherit from each other" $ do
       result <- zapAntiGenResult 2 siblingScopes
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          length (zrAnnotation result) === 2
-            .&&. ("scopeA" :| []) `elem` zrAnnotation result
-            .&&. ("scopeB" :| []) `elem` zrAnnotation result
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          length (zapAnnotations result) === 2
+            .&&. ("scopeA" :| []) `elem` zapAnnotations result
+            .&&. ("scopeB" :| []) `elem` zapAnnotations result
     prop "annotatedPure: no decision points means no annotations" $ do
       result <- zapAntiGenResult 1 annotatedPure
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
-          zrAnnotation result === []
-            .&&. zrZapped result === 0
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
+          zapAnnotations result === []
+            .&&. zapCount result === 0
+            .&&. map zapAttemptResult (attemptsOf result) === [Left InsufficientDecisionPoints]
     prop "annotationThenDecision: scope ends after annotated section" $ do
       result <- zapAntiGenResult 2 annotationThenDecision
       pure $
-        counterexample ("annotations: " <> show (zrAnnotation result)) $
+        counterexample ("annotations: " <> show (zapAnnotations result)) $
           -- 2 decision points zapped, but only 1 has an annotation
-          zrZapped result === 2
-            .&&. length (zrAnnotation result) === 1
-            .&&. ("annotated" :| []) `elem` zrAnnotation result
+          zapCount result === 2
+            .&&. length (zapAnnotations result) === 1
+            .&&. ("annotated" :| []) `elem` zapAnnotations result
+
+alternativeSpec :: Spec
+alternativeSpec =
+  describe "Alternative" $ do
+    prop "empty fails generation" $ do
+      result <- zapAntiGenResult 1 (empty :: AntiGen Int)
+      pure $ result === ZapInitFailed
+    prop "left branch failing after its own decision points falls back to the right" $ do
+      x <- runAntiGen $ (antiGenPositive >> empty) <|> pure (0 :: Int)
+      pure $ x === 0
+    prop "only decision points of the chosen branch are counted" $ do
+      failedLeft <- decisionPoints $ (antiGenPositive >> empty) <|> pure ()
+      chosenRight <- decisionPoints $ (empty :: AntiGen Int) <|> antiGenPositive
+      pure $ failedLeft === 0 .&&. chosenRight === 1
+    prop "a failure after the branch does not backtrack into the right branch" $ do
+      result <- zapAntiGenResult 0 $ do
+        x <- pure 1 <|> pure (2 :: Int)
+        guard $ x == 2
+        pure x
+      pure $ result === ZapInitFailed
+    prop "annotations reach decision points inside branches" $ do
+      result <-
+        zapAntiGenResult 1 . withAnnotation "outer" $
+          withAnnotation "left" empty <|> withAnnotation "right" antiGenPositive
+      pure $ zapAnnotations result === ["outer" :| ["right"]]
+    prop "weights reach decision points inside branches" $ do
+      result <- zapAntiGenResult 1 . reweigh 0 $ empty <|> antiGenPositive
+      pure $ map zapAttemptResult (attemptsOf result) === [Left InsufficientDecisionPoints]
+    prop "zapping before a branch re-decides the branch" $ do
+      x <- zapAntiGen 1 $ do
+        n <- antiGenPositive
+        (guard (n > 0) >> pure ("positive" :: String)) <|> pure "non-positive"
+      pure $ x === "non-positive"
+    prop "a zap that makes its own branch fail is recorded, not masked by the other branch" $ do
+      let
+        genLeft = do
+          x <- withAnnotation "x" antiGenPositive
+          guard (x > 0)
+          pure x
+        gen = genLeft <|> pure 0
+      result <- zapAntiGenResult 1 gen
+      v <- zapAntiGen 1 gen
+      pure $
+        attemptsOf result === [ZapAttempt (Left NoValidBranch) ["x"]]
+          .&&. counterexample ("zapAntiGen took the other branch: " <> show v) (v > 0)
+    prop "a failed zap leaves the tree as it was" $ do
+      result <- zapAntiGenResult 2 $ do
+        x <- withAnnotation "fragile" antiGenPositive
+        guard $ x > 0
+        y <- withAnnotation "robust" antiGenPositive
+        pure (x, y)
+      pure . counterexample (T.unpack $ prettyZapResult result) $
+        case zapLastValue result of
+          Nothing -> counterexample "generation failed" $ property False
+          Just (x, y) ->
+            length (attemptsOf result) === 2
+              .&&. x > 0
+              .&&. (y <= 0) === (zapAnnotations result == ["robust" :| []])
 
 -- | Golden test that doesn't create actual files
 golden :: String -> String -> IO (Golden String)
@@ -474,52 +554,66 @@ prettyZapResultSpec =
       golden "no_zaps" $
         T.unpack $
           prettyZapResult $
-            ZapResult () [] 0
+            ZapResult () []
     it "single zap without annotation" $
       golden "single_zap_no_annotation" $
         T.unpack $
           prettyZapResult $
-            ZapResult () [] 1
+            ZapResult () [zapped []]
     it "single zap with simple annotation" $
       golden "single_zap_simple" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["positive" :| []] 1
+            ZapResult () [zapped ["positive"]]
     it "single zap with nested annotation" $
       golden "single_zap_nested" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["root" :| ["child", "leaf"]] 1
+            ZapResult () [zapped ["root", "child", "leaf"]]
     it "multiple zaps with annotations" $
       golden "multiple_zaps" $
         T.unpack $
           prettyZapResult $
             ZapResult
               ()
-              [ "user" :| ["name"]
-              , "user" :| ["email"]
-              , "address" :| ["street"]
+              [ zapped ["user", "name"]
+              , zapped ["user", "email"]
+              , zapped ["address", "street"]
               ]
-              3
     it "zaps with mixed annotated and unannotated" $
       golden "mixed_annotations" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["annotated" :| []] 3
+            ZapResult () [zapped ["annotated"], zapped [], zapped []]
+    it "failed zaps in between successful ones" $
+      golden "failed_zaps" $
+        T.unpack $
+          prettyZapResult $
+            ZapResult
+              ()
+              [ zapped ["first"]
+              , ZapAttempt (Left NoValidBranch) ["root", "branch"]
+              , zapped []
+              , ZapAttempt (Left InsufficientDecisionPoints) []
+              ]
+    it "generation failed before zapping" $
+      golden "init_failed" $
+        T.unpack $
+          prettyZapResult (ZapInitFailed :: ZapResult ())
+  where
+    zapped = ZapAttempt (Right ())
 
 main :: IO ()
 main = hspec $ do
   describe "AntiGen" $ do
     describe "treeDepth" $ do
       prop "pure has depth of zero" $ do
-        pt <- evalToPartial $ pure ()
-        pure $ countDecisionPoints pt `shouldBe` 0
+        n <- decisionPoints $ pure ()
+        pure $ n `shouldBe` 0
       prop "single bind has depth of one, right identity holds" $ do
-        let
-          m = return =<< antiGenPositive
-        pt <- evalToPartial m
-        pt' <- evalToPartial antiGenPositive
-        pure $ countDecisionPoints pt === countDecisionPoints pt' .&&. countDecisionPoints pt === 1
+        n <- decisionPoints $ return =<< antiGenPositive
+        n' <- decisionPoints antiGenPositive
+        pure $ n === n' .&&. n === 1
     zapAntiGenSpec
     describe "runAntiGen" $ do
       prop "runAntiGen . liftGen == id" $
@@ -549,4 +643,5 @@ main = hspec $ do
         pure $ x === [30, 31, 32]
     utilsSpec
     withAnnotationSpec
+    alternativeSpec
     prettyZapResultSpec
