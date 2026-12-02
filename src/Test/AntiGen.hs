@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
@@ -26,6 +27,9 @@ module Test.AntiGen (
   annotate,
   scaleWeight,
   reweigh,
+  discardBranch,
+  guardBranch,
+  zapLastValue,
 
   -- * Normalized monad combinators
   replicateMNorm,
@@ -46,11 +50,22 @@ module Test.AntiGen (
   antiNonEmpty,
   antiSamePair,
   antiDistinctPair,
+  commitSuchThat,
+  commitSuchThatMaybe,
 ) where
 
 import Control.Monad (join, replicateM)
 import System.Random (Random)
-import Test.AntiGen.Class (MonadAntiGen (..), annotate, reweigh, scaleWeight, (#!), (|!))
+import Test.AntiGen.Class (
+  MonadAntiGen (..),
+  annotate,
+  discardBranch,
+  guardBranch,
+  reweigh,
+  scaleWeight,
+  (#!),
+  (|!),
+ )
 import Test.AntiGen.Internal (
   AntiGen,
   ZapAttempt (..),
@@ -61,6 +76,7 @@ import Test.AntiGen.Internal (
   withAnnotation,
   zapAntiGen,
   zapAntiGenResult,
+  zapLastValue,
  )
 import Test.QuickCheck (
   Arbitrary (..),
@@ -197,6 +213,31 @@ antiDistinctPair =
            x <- arbitrary
            return (x, x)
        )
+
+-- | Generates a value that satisfies a predicate.
+-- Unlike with `suchThat`, it is guaranteed that a zap will not end up on a
+-- discarded branch.
+commitSuchThat :: (MonadAntiGen m, MonadGen m) => m a -> (a -> Bool) -> m a
+commitSuchThat g p = do
+  res <- commitSuchThatMaybe g p
+  case res of
+    Just x -> pure x
+    Nothing -> sized $ \sz -> resize (sz + 1) (g `commitSuchThat` p)
+
+-- | Tries to generate a value that satisfies a predicate.
+-- If it fails to do so after enough attempts, returns @Nothing@.
+-- Unlike with `suchThatMaybe`, it is guaranteed that a zap will not end up on
+-- a discarded branch.
+commitSuchThatMaybe :: (MonadAntiGen m, MonadGen m) => m a -> (a -> Bool) -> m (Maybe a)
+commitSuchThatMaybe gen p = sized $ \sz -> try sz (2 * sz)
+  where
+    tryOne m = do
+      x <- resize m gen
+      guardBranch $ p x
+      pure $ Just x
+    try !m !n
+      | m > n = pure Nothing
+      | otherwise = tryOne m `branch` try (m + 1) n
 
 -- | Create an `AntiGen` from a positive and a negative `AntiGen` generator
 (||!) :: MonadAntiGen m => m a -> m a -> m a
