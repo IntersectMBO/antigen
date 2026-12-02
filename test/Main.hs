@@ -6,7 +6,8 @@
 
 module Main (main) where
 
-import Control.Monad (replicateM)
+import Control.Applicative (Alternative (..), asum)
+import Control.Monad (guard, replicateM)
 import Control.Monad.Free.Church (fromF)
 import Data.Data (Proxy (..))
 import Data.List (sort)
@@ -43,6 +44,7 @@ import Test.AntiGen.Internal (
   prettyZapResult,
   withAnnotation,
   zapAntiGenResult,
+  zapLastValue,
  )
 import Test.Hspec (Spec, describe, hspec, it, shouldBe, shouldSatisfy)
 import Test.Hspec.Golden (Golden (..))
@@ -472,6 +474,64 @@ withAnnotationSpec =
             .&&. length (zapAnnotations result) === 1
             .&&. ("annotated" :| []) `elem` zapAnnotations result
 
+alternativeSpec :: Spec
+alternativeSpec =
+  describe "Alternative" $ do
+    prop "empty fails generation" $ do
+      result <- zapAntiGenResult 1 (empty :: AntiGen Int)
+      pure $ result === ZapInitFailed
+    prop "left branch failing after its own decision points falls back to the right" $ do
+      x <- runAntiGen $ (antiGenPositive >> empty) <|> pure (0 :: Int)
+      pure $ x === 0
+    prop "only decision points of the chosen branch are counted" $ do
+      failedLeft <- decisionPoints $ (antiGenPositive >> empty) <|> pure ()
+      chosenRight <- decisionPoints $ (empty :: AntiGen Int) <|> antiGenPositive
+      pure $ failedLeft === 0 .&&. chosenRight === 1
+    prop "a failure after the branch does not backtrack into the right branch" $ do
+      result <- zapAntiGenResult 0 $ do
+        x <- pure 1 <|> pure (2 :: Int)
+        guard $ x == 2
+        pure x
+      pure $ result === ZapInitFailed
+    prop "annotations reach decision points inside branches" $ do
+      result <-
+        zapAntiGenResult 1 . withAnnotation "outer" $
+          withAnnotation "left" empty <|> withAnnotation "right" antiGenPositive
+      pure $ zapAnnotations result === ["outer" :| ["right"]]
+    prop "weights reach decision points inside branches" $ do
+      result <- zapAntiGenResult 1 . reweigh 0 $ empty <|> antiGenPositive
+      pure $ map zapAttemptResult (attemptsOf result) === [Left InsufficientDecisionPoints]
+    prop "zapping before a branch re-decides the branch" $ do
+      x <- zapAntiGen 1 $ do
+        n <- antiGenPositive
+        (guard (n > 0) >> pure ("positive" :: String)) <|> pure "non-positive"
+      pure $ x === "non-positive"
+    prop "a zap that makes its own branch fail is recorded, not masked by the other branch" $ do
+      let
+        genLeft = do
+          x <- withAnnotation "x" antiGenPositive
+          guard (x > 0)
+          pure x
+        gen = genLeft <|> pure 0
+      result <- zapAntiGenResult 1 gen
+      v <- zapAntiGen 1 gen
+      pure $
+        attemptsOf result === [ZapAttempt (Left NoValidBranch) ["x"]]
+          .&&. counterexample ("zapAntiGen took the other branch: " <> show v) (v > 0)
+    prop "a failed zap leaves the tree as it was" $ do
+      result <- zapAntiGenResult 2 $ do
+        x <- withAnnotation "fragile" antiGenPositive
+        guard $ x > 0
+        y <- withAnnotation "robust" antiGenPositive
+        pure (x, y)
+      pure . counterexample (T.unpack $ prettyZapResult result) $
+        case zapLastValue result of
+          Nothing -> counterexample "generation failed" $ property False
+          Just (x, y) ->
+            length (attemptsOf result) === 2
+              .&&. x > 0
+              .&&. (y <= 0) === (zapAnnotations result == ["robust" :| []])
+
 -- | Golden test that doesn't create actual files
 golden :: String -> String -> IO (Golden String)
 golden name actual = do
@@ -583,4 +643,5 @@ main = hspec $ do
         pure $ x === [30, 31, 32]
     utilsSpec
     withAnnotationSpec
+    alternativeSpec
     prettyZapResultSpec
