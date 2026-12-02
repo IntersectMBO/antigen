@@ -12,9 +12,6 @@
 
 module Test.AntiGen (
   AntiGen,
-  ZapResult (..),
-  ZapAttempt (..),
-  ZapFailureReason (..),
   MonadAntiGen (..),
   (|!),
   (#!),
@@ -27,9 +24,21 @@ module Test.AntiGen (
   annotate,
   scaleWeight,
   reweigh,
+
+  -- * Branching
   discardBranch,
   guardBranch,
+  commitSuchThat,
+  commitSuchThatMaybe,
+
+  -- * Zapping result
+  ZapResult (..),
+  ZapAttempt (..),
+  ZapFailureReason (..),
+  zapInitialValue,
   zapLastValue,
+  zapLastZap,
+  successfulZapCount,
 
   -- * Normalized monad combinators
   replicateMNorm,
@@ -50,8 +59,6 @@ module Test.AntiGen (
   antiNonEmpty,
   antiSamePair,
   antiDistinctPair,
-  commitSuchThat,
-  commitSuchThatMaybe,
 ) where
 
 import Control.Monad (join, replicateM)
@@ -73,10 +80,13 @@ import Test.AntiGen.Internal (
   ZapResult (..),
   prettyZapResult,
   runAntiGen,
+  successfulZapCount,
   withAnnotation,
   zapAntiGen,
   zapAntiGenResult,
+  zapInitialValue,
   zapLastValue,
+  zapLastZap,
  )
 import Test.QuickCheck (
   Arbitrary (..),

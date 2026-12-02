@@ -17,7 +17,10 @@ module Test.AntiGen.Internal (
   ZapFailureReason (..),
   PartialGen (..),
   prettyZapResult,
+  zapInitialValue,
   zapLastValue,
+  zapLastZap,
+  successfulZapCount,
   mkAntiGen,
   zapAntiGen,
   zapAntiGenResult,
@@ -42,7 +45,7 @@ import System.Random (RandomGen (split))
 #endif
 import Control.Applicative (Alternative (..), asum)
 import Control.Monad.Free (Free (..))
-import Data.Either (fromRight)
+import Data.Either (fromRight, isRight)
 import Data.Foldable (toList)
 import Data.Maybe (fromMaybe)
 import Test.QuickCheck (discard, getSize)
@@ -207,25 +210,42 @@ zapAttemptValue (ZapAttempt res _) = case res of
 
 data ZapResult a
   = ZapResult
-      { zapInitialValue :: a
-      , zapAttempts :: [ZapAttempt a]
+      { initialValue :: a
+      , attempts :: [ZapAttempt a]
       }
   | ZapInitFailed
   deriving (Functor, Eq, Ord, Show)
 
+zapInitialValue :: ZapResult a -> Maybe a
+zapInitialValue (ZapResult x _) = Just x
+zapInitialValue ZapInitFailed = Nothing
+
 zapLastValue :: ZapResult a -> Maybe a
-zapLastValue = \case
+zapLastValue res = zapLastZap res <|> zapInitialValue res
+
+zapLastZap :: ZapResult a -> Maybe a
+zapLastZap = \case
   ZapInitFailed -> Nothing
-  ZapResult v as -> asum [zapAttemptValue a | a <- reverse as] <|> Just v
+  ZapResult _ as -> asum [zapAttemptValue a | a <- reverse as]
+
+successfulZapCount :: ZapResult a -> Int
+successfulZapCount = \case
+  ZapInitFailed -> 0
+  ZapResult _ as -> go as
+  where
+    go [] = 0
+    go (ZapAttempt res _ : t)
+      | isRight res = succ $ go t
+      | otherwise = go t
 
 -- | Pretty print a ZapResult, listing every zap attempt in the order it was
 -- made, including the ones that failed
 prettyZapResult :: ZapResult a -> Text
 prettyZapResult = \case
   ZapInitFailed -> T.unlines ["Generation failed before zapping"]
-  ZapResult {..} -> T.unlines $ case zapAttempts of
+  ZapResult {..} -> T.unlines $ case attempts of
     [] -> ["No zaps"]
-    _ -> "Zaps:" : zipWith prettyAttempt [1 ..] zapAttempts
+    _ -> "Zaps:" : zipWith prettyAttempt [1 ..] attempts
   where
     prettyAttempt :: Int -> ZapAttempt a -> Text
     prettyAttempt i ZapAttempt {..} =
