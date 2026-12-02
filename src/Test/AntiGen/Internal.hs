@@ -42,8 +42,8 @@ import System.Random (RandomGen (split))
 #endif
 import Control.Applicative (Alternative (..), asum)
 import Control.Monad.Free (Free (..))
+import Data.Either (fromRight)
 import Data.Foldable (toList)
-import Data.Functor ((<&>))
 import Data.Maybe (fromMaybe)
 import Test.QuickCheck (discard, getSize)
 import Test.QuickCheck.Gen (Gen (..))
@@ -238,36 +238,45 @@ prettyZapResult = \case
     prettyPath = T.intercalate "."
 
 zapAt :: Float -> Free PartialGenF a -> Gen (ZapAttempt (Free PartialGenF a))
-zapAt cutoffWeight m = MkGen $ \qcGen sz -> go qcGen sz cutoffWeight m
+zapAt cutoffWeight m = MkGen $ \qcGen sz ->
+  let (tree, outcome) = go qcGen sz cutoffWeight m
+   in ZapAttempt (tree <$ outcome) (fromRight [] outcome)
   where
-    go :: QCGen -> Int -> Float -> Free PartialGenF a -> ZapAttempt (Free PartialGenF a)
+    -- Returns the zapped tree and, separately, whether the zap point was found
+    -- along with its annotation. The tree must not depend on the outcome:
+    -- every node's continuation replays the zap, so if building a node required
+    -- walking to the zap point first, evaluating the tree would be quadratic.
+    go ::
+      QCGen ->
+      Int ->
+      Float ->
+      Free PartialGenF a ->
+      (Free PartialGenF a, Either ZapFailureReason [Text])
     go qcGen sz cutoff = \case
-      Pure _ -> ZapAttempt (Left InsufficientDecisionPoints) mempty
-      Free PartialGenFail -> ZapAttempt (Left NoValidBranch) mempty
+      t@(Pure _) -> (t, Left InsufficientDecisionPoints)
+      t@(Free PartialGenFail) -> (t, Left NoValidBranch)
       Free GenNode {..}
         | Just altGen <- dpAlternativeGen
         , cutoff < dpWeight ->
-            ZapAttempt
-              { zapAttemptResult =
-                  Right . Free $
-                    GenNode
-                      { dpValue = unGen altGen qcGen sz
-                      , dpActiveGen = altGen
-                      , dpAlternativeGen = Nothing
-                      , ..
-                      }
-              , zapAttemptAnnotation = toList dpAnnotation
-              }
+            ( Free
+                GenNode
+                  { dpValue = unGen altGen qcGen sz
+                  , dpActiveGen = altGen
+                  , dpAlternativeGen = Nothing
+                  , ..
+                  }
+            , Right $ toList dpAnnotation
+            )
         | otherwise ->
             let cutoff' = case dpAlternativeGen of
                   Just _ -> cutoff - dpWeight
                   Nothing -> cutoff
-                zapRest = go qcGen sz cutoff'
-                replay v =
-                  either (const $ dpContinuation v) id . zapAttemptResult . zapRest $
-                    dpContinuation v
-             in zapRest (dpContinuation dpValue) <&> \_ ->
-                  Free GenNode {dpContinuation = replay, ..}
+                -- A later zap further up can feed this node a different value,
+                -- which regenerates the subtree, so the zap is replayed on it
+                zapRest = go qcGen sz cutoff' . dpContinuation
+             in ( Free GenNode {dpContinuation = fst . zapRest, ..}
+                , snd $ zapRest dpValue
+                )
 
 zap :: Free PartialGenF a -> Gen (ZapAttempt (Free PartialGenF a))
 zap p =
