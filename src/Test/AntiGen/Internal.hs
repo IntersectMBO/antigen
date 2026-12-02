@@ -13,7 +13,11 @@
 module Test.AntiGen.Internal (
   AntiGen,
   ZapResult (..),
+  ZapAttempt (..),
+  ZapFailureReason (..),
+  PartialGen (..),
   prettyZapResult,
+  zapLastValue,
   mkAntiGen,
   zapAntiGen,
   zapAntiGenResult,
@@ -26,11 +30,11 @@ module Test.AntiGen.Internal (
   withScaledWeight,
 ) where
 
-import Control.Monad ((<=<))
 import Control.Monad.Free.Church (F (..), MonadFree (..), fromF)
 import Data.Sequence (Seq (..))
 import qualified Data.Sequence as Seq
 import Data.Text (Text)
+import qualified Data.Text as T
 #if MIN_VERSION_QuickCheck(2,18,0)
 import System.Random (SplitGen (..))
 #else
@@ -38,9 +42,10 @@ import System.Random (RandomGen (split))
 #endif
 import Control.Applicative (Alternative (..), asum)
 import Control.Monad.Free (Free (..))
+import Data.Foldable (toList)
 import Data.Functor ((<&>))
 import Data.Maybe (fromMaybe)
-import Test.QuickCheck (getSize)
+import Test.QuickCheck (discard, getSize)
 import Test.QuickCheck.Gen (Gen (..))
 import Test.QuickCheck.GenT (MonadGen (..))
 import Test.QuickCheck.Random (QCGen)
@@ -66,6 +71,12 @@ instance Functor AntiGenF where
 
 newtype AntiGen a = AntiGen (F AntiGenF a)
   deriving (Functor, Applicative, Monad, MonadFree AntiGenF)
+
+-- | Left-biased choice: @l <|> r@ runs @r@ only if @l@ itself fails. A failure
+-- after @l@ succeeded does not backtrack into @r@.
+instance Alternative AntiGen where
+  empty = wrap GenFailed
+  l <|> r = wrap $ Branch l r pure
 
 mapGen :: (forall x. Gen x -> Gen x) -> AntiGen a -> AntiGen a
 mapGen f (AntiGen (F m)) = m pure $ \case
@@ -205,79 +216,58 @@ data ZapResult a
 zapLastValue :: ZapResult a -> Maybe a
 zapLastValue = \case
   ZapInitFailed -> Nothing
-  ZapResult v as -> asum [zapAttemptValue a | a <- as] <|> Just v
+  ZapResult v as -> asum [zapAttemptValue a | a <- reverse as] <|> Just v
 
--- | Pretty print the annotation paths from a ZapResult
+-- | Pretty print a ZapResult, listing every zap attempt in the order it was
+-- made, including the ones that failed
 prettyZapResult :: ZapResult a -> Text
-prettyZapResult = _
+prettyZapResult = \case
+  ZapInitFailed -> T.unlines ["Generation failed before zapping"]
+  ZapResult {..} -> T.unlines $ case zapAttempts of
+    [] -> ["No zaps"]
+    _ -> "Zaps:" : zipWith prettyAttempt [1 ..] zapAttempts
+  where
+    prettyAttempt :: Int -> ZapAttempt a -> Text
+    prettyAttempt i ZapAttempt {..} =
+      "  " <> T.pack (show i) <> ". " <> case (zapAttemptResult, zapAttemptAnnotation) of
+        (Right _, []) -> "zapped: (no annotation)"
+        (Right _, ann) -> "zapped: " <> prettyPath ann
+        (Left reason, []) -> "failed: " <> T.pack (show reason)
+        (Left reason, ann) -> "failed: " <> T.pack (show reason) <> " at " <> prettyPath ann
 
--- prettyZapResult (ZapFailed reason) = "Zapping failed: " <> T.pack (show reason)
--- prettyZapResult ZapResult {..} =
---  T.unlines $
---    [ "Zapping successful"
---    ]
---      <> case zrAnnotation of
---        [] -> []
---        anns -> "Annotations:" : map prettyPath anns
---  where
---    prettyPath :: NonEmpty Text -> Text
---    prettyPath path = "  - " <> T.intercalate "." (NE.toList path)
+    prettyPath = T.intercalate "."
 
 zapAt :: Float -> Free PartialGenF a -> Gen (ZapAttempt (Free PartialGenF a))
-zapAt cutoffWeight m = MkGen $ \qcGen sz -> case m of
-  Pure x -> ZapAttempt (Left InsufficientDecisionPoints) mempty
-  Free f -> case f of
-    GenNode {..} -> case dpAlternativeGen of
-      Just altGen -> _
-      Nothing -> unGen (zapAt cutoffWeight $ dpContinuation dpValue) qcGen sz <&> _
-    PartialGenFail -> ZapFailed NoValidBranch
-
--- zapAt cutoffWeight (PartialGen (F m)) = MkGen $ \qcGen sz ->
---  m kp (kf qcGen sz) $ Just cutoffWeight
---  where
---    kp :: a -> Maybe Float -> ZapResult (PartialGen a)
---    kp x _ = ZapResult $ pure x
---
---    kf ::
---      QCGen ->
---      Int ->
---      PartialGenF (Maybe Float -> ZapResult (PartialGen a)) ->
---      Maybe Float ->
---      ZapResult (PartialGen a)
---    kf _ _ PartialGenFail _ = ZapFailed NoValidBranch
---    kf qcGen sz GenNode {..} mn =
---      case dpAlternativeGen of
---        Just altGen
---          | Just n <- mn
---          , n < dpWeight ->
---              Zap
---                { zapAnnotation = toList (NE.nonEmpty (toList dpAnnotation))
---                , zapNext =
---                    ZapResult $
---                      let newValue = unGen altGen qcGen sz
---                       in wrap $
---                            GenNode
---                              { dpValue = newValue
---                              , dpActiveGen = altGen
---                              , dpAlternativeGen = Nothing
---                              , dpContinuation = \v -> case zapValue (dpContinuation v Nothing) of
---                                  Just res -> res
---                                  Nothing -> wrap PartialGenFail
---                              , ..
---                              }
---                }
---        _ ->
---          -- Preserve tree structure
---          let n' = case dpAlternativeGen of
---                Just _ -> (\x -> x - dpWeight) <$> mn
---                Nothing -> mn
---              wrapPG next =
---                wrap $
---                  GenNode
---                    { dpContinuation = \v -> _
---                    , ..
---                    }
---           in wrapPG <$> dpContinuation dpValue n'
+zapAt cutoffWeight m = MkGen $ \qcGen sz -> go qcGen sz cutoffWeight m
+  where
+    go :: QCGen -> Int -> Float -> Free PartialGenF a -> ZapAttempt (Free PartialGenF a)
+    go qcGen sz cutoff = \case
+      Pure _ -> ZapAttempt (Left InsufficientDecisionPoints) mempty
+      Free PartialGenFail -> ZapAttempt (Left NoValidBranch) mempty
+      Free GenNode {..}
+        | Just altGen <- dpAlternativeGen
+        , cutoff < dpWeight ->
+            ZapAttempt
+              { zapAttemptResult =
+                  Right . Free $
+                    GenNode
+                      { dpValue = unGen altGen qcGen sz
+                      , dpActiveGen = altGen
+                      , dpAlternativeGen = Nothing
+                      , ..
+                      }
+              , zapAttemptAnnotation = toList dpAnnotation
+              }
+        | otherwise ->
+            let cutoff' = case dpAlternativeGen of
+                  Just _ -> cutoff - dpWeight
+                  Nothing -> cutoff
+                zapRest = go qcGen sz cutoff'
+                replay v =
+                  either (const $ dpContinuation v) id . zapAttemptResult . zapRest $
+                    dpContinuation v
+             in zapRest (dpContinuation dpValue) <&> \_ ->
+                  Free GenNode {dpContinuation = replay, ..}
 
 zap :: Free PartialGenF a -> Gen (ZapAttempt (Free PartialGenF a))
 zap p =
@@ -286,39 +276,46 @@ zap p =
         then pure $ ZapAttempt (Left InsufficientDecisionPoints) mempty
         else (`zapAt` p) =<< choose (0, w)
 
+-- | Zap the tree `n` times, recording every attempt in order. A failed attempt
+-- leaves the tree as it was, so the next attempt starts from the last tree that
+-- still produced a value.
 zapNTimes :: Int -> Free PartialGenF a -> Gen [ZapAttempt a]
 zapNTimes n x
-  | n > countDecisionPoints x =
-      (ZapAttempt (Left InsufficientDecisionPoints) mempty :) <$> zapNTimes (n - 1) x
   | n <= 0 = pure []
   | otherwise = do
-      zapResult <- zap x
-      rest <- zapNTimes (pred n) $ zrValue zapResult
-      pure $ zapResult <> _
-  where
-    toZapResult v = case evalPartial v of
-      Just res -> ZapResult res []
-      Nothing -> ZapFailed NoValidBranch
+      ZapAttempt res ann <- zap x
+      let (res', next) = case res of
+            Left reason -> (Left reason, x)
+            Right x' -> case evalPartial x' of
+              Just v -> (Right v, x')
+              Nothing -> (Left NoValidBranch, x)
+      (ZapAttempt res' ann :) <$> zapNTimes (pred n) next
 
-evalPartial :: PartialGen a -> Maybe a
-evalPartial (PartialGen (F m)) = m pure $ \case
-  PartialGenFail -> Nothing
-  GenNode {..} -> dpContinuation dpValue
+evalPartial :: Free PartialGenF a -> Maybe a
+evalPartial = \case
+  Pure x -> Just x
+  Free PartialGenFail -> Nothing
+  Free GenNode {..} -> evalPartial $ dpContinuation dpValue
 
 -- | Create a negative generator from an `AntiGen` by introducing at most
 -- `n` mistakes. If there are no negatable generators in the `AntiGen`, it will
 -- return a positive generator. Also if the number of negatable generators in
 -- the `AntiGen` is lower than `n`, then the number of negations will be less
--- than `n`.
+-- than `n`. If the generator fails before any zaps, the test case is
+-- discarded.
 zapAntiGen :: Int -> AntiGen a -> Gen a
-zapAntiGen n = fmap (fromMaybe _ . zapLastValue) . zapAntiGenResult n
+zapAntiGen n = fmap (fromMaybe discard . zapLastValue) . zapAntiGenResult n
 
 -- | Attempt to create a negative generator from an `AntiGen` by zapping the
 -- tree `n` times.
 zapAntiGenResult :: Int -> AntiGen a -> Gen (ZapResult a)
 zapAntiGenResult n gen = do
-  _
+  tree <- fromF . unPartialGen <$> evalToPartial gen
+  case evalPartial tree of
+    Just v -> ZapResult v <$> zapNTimes n tree
+    Nothing -> pure ZapInitFailed
 
--- | Create a positive generator from the provided `AntiGen`.
+-- | Create a positive generator from the provided `AntiGen`. If the generator
+-- fails, the test case is discarded.
 runAntiGen :: AntiGen a -> Gen a
-runAntiGen ag = fromMaybe _ . evalPartial . fromF . unPartialGen <$> evalToPartial ag
+runAntiGen ag = fromMaybe discard . evalPartial . fromF . unPartialGen <$> evalToPartial ag

@@ -6,6 +6,7 @@ module Main (main) where
 
 import Control.DeepSeq (deepseq)
 import Criterion.Main (Benchmarkable, bench, bgroup, defaultMain, nfIO)
+import Data.Maybe (fromJust)
 import qualified Data.Text as T
 import Test.AntiGen ((|!))
 import Test.AntiGen.Internal (
@@ -15,6 +16,7 @@ import Test.AntiGen.Internal (
   evalToPartial,
   withAnnotation,
   zapAt,
+  zapLastValue,
  )
 import Test.QuickCheck (Arbitrary (..), generate)
 import Test.QuickCheck.GenT (MonadGen (..))
@@ -47,7 +49,7 @@ bindListAnnotated n
 -- Only force the value
 bindListZapValue :: Int -> Int -> Benchmarkable
 bindListZapValue len i =
-  nfIO . generate . variant (12345 :: Int) . fmap (evalPartial . zrValue) $
+  nfIO . generate . variant (12345 :: Int) . fmap (evalPartial . fromJust . zapLastValue) $
     zapAt (fromIntegral i) =<< evalToPartial (bindList len)
 
 -- Force value, annotation, and zapped count
