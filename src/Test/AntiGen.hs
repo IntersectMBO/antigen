@@ -24,6 +24,10 @@ module Test.AntiGen (
   scaleWeight,
   reweigh,
 
+  -- * Branching
+  discardBranch,
+  guardBranch,
+
   -- * Zapping result
   ZapResult (..),
   ZapAttempt (..),
@@ -57,7 +61,16 @@ module Test.AntiGen (
 
 import Control.Monad (join, replicateM)
 import System.Random (Random)
-import Test.AntiGen.Class (MonadAntiGen (..), annotate, reweigh, scaleWeight, (#!), (|!))
+import Test.AntiGen.Class (
+  MonadAntiGen (..),
+  annotate,
+  discardBranch,
+  guardBranch,
+  reweigh,
+  scaleWeight,
+  (#!),
+  (|!),
+ )
 import Test.AntiGen.Internal (
   AntiGen,
   ZapAttempt (..),
