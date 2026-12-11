@@ -1,5 +1,15 @@
 # Revision history for antigen
 
+## 0.6.0.0
+
+* Add `branch` to `MonadAntiGen`
+* Add `Alternative` instance for `AntiGen`
+* Add `discardBranch`, `guardBranch`, `commitSuchThat` and `commitSuchThatMaybe`
+* `runAntiGen` and `zapAntiGen` discard the test case if generation fails
+* Rework `ZapResult` to record every zap attempt
+* Add `zapInitialValue`, `zapAttempts`, `zapLastValue`, `zapLastZap` and
+  `successfulZapCount`
+
 ## 0.5.0.0
 
 * Add `Test.AntiGen.Class`
