@@ -1,0 +1,5 @@
+Zaps:
+  1. zapped: first
+  2. failed: NoValidBranch at root.branch
+  3. zapped: (no annotation)
+  4. failed: InsufficientDecisionPoints

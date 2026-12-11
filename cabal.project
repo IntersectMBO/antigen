@@ -2,11 +2,12 @@ packages:
   .
 
 benchmarks: True
+tests: True
 
 test-show-details: streaming
 
 program-options
-  ghc-options: -Werror
+  ghc-options: -Werror -Wall
 
 allow-newer:
   aeson:QuickCheck,

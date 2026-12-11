@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
@@ -11,7 +12,6 @@
 
 module Test.AntiGen (
   AntiGen,
-  ZapResult (..),
   MonadAntiGen (..),
   (|!),
   (#!),
@@ -24,6 +24,22 @@ module Test.AntiGen (
   annotate,
   scaleWeight,
   reweigh,
+
+  -- * Branching
+  discardBranch,
+  guardBranch,
+  commitSuchThat,
+  commitSuchThatMaybe,
+
+  -- * Zapping result
+  ZapResult (..),
+  ZapAttempt (..),
+  ZapFailureReason (..),
+  zapInitialValue,
+  zapAttempts,
+  zapLastValue,
+  zapLastZap,
+  successfulZapCount,
 
   -- * Normalized monad combinators
   replicateMNorm,
@@ -48,15 +64,31 @@ module Test.AntiGen (
 
 import Control.Monad (join, replicateM)
 import System.Random (Random)
-import Test.AntiGen.Class (MonadAntiGen (..), annotate, reweigh, scaleWeight, (#!), (|!))
+import Test.AntiGen.Class (
+  MonadAntiGen (..),
+  annotate,
+  discardBranch,
+  guardBranch,
+  reweigh,
+  scaleWeight,
+  (#!),
+  (|!),
+ )
 import Test.AntiGen.Internal (
   AntiGen,
+  ZapAttempt (..),
+  ZapFailureReason (..),
   ZapResult (..),
   prettyZapResult,
   runAntiGen,
+  successfulZapCount,
   withAnnotation,
   zapAntiGen,
   zapAntiGenResult,
+  zapAttempts,
+  zapInitialValue,
+  zapLastValue,
+  zapLastZap,
  )
 import Test.QuickCheck (
   Arbitrary (..),
@@ -193,6 +225,46 @@ antiDistinctPair =
            x <- arbitrary
            return (x, x)
        )
+
+-- | Generates a value that satisfies a predicate.
+-- Unlike with `suchThat`, it is guaranteed that a zap will not end up on a
+-- discarded branch.
+--
+-- Like `suchThat`, it keeps retrying with a larger size until the predicate
+-- holds, so it never returns if the predicate cannot be satisfied. Zaps can
+-- cause this: if the predicate depends on a value generated earlier, a zap
+-- can change that value so that no candidate passes. For example, this hangs
+-- when @n@ is zapped to a non-positive value:
+--
+-- @
+-- do
+--   n <- antiPositive
+--   commitSuchThat (choose (0, 1000)) (\< n)
+-- @
+--
+-- If the predicate depends on earlier values, use `commitSuchThatMaybe` and
+-- call `discardBranch` on @Nothing@, so that the zap is rejected instead.
+commitSuchThat :: (MonadAntiGen m, MonadGen m) => m a -> (a -> Bool) -> m a
+commitSuchThat g p = do
+  res <- commitSuchThatMaybe g p
+  case res of
+    Just x -> pure x
+    Nothing -> sized $ \sz -> resize (sz + 1) (g `commitSuchThat` p)
+
+-- | Tries to generate a value that satisfies a predicate.
+-- If it fails to do so after enough attempts, returns @Nothing@.
+-- Unlike with `suchThatMaybe`, it is guaranteed that a zap will not end up on
+-- a discarded branch.
+commitSuchThatMaybe :: (MonadAntiGen m, MonadGen m) => m a -> (a -> Bool) -> m (Maybe a)
+commitSuchThatMaybe gen p = sized $ \sz -> try sz (2 * sz)
+  where
+    tryOne m = do
+      x <- resize m gen
+      guardBranch $ p x
+      pure $ Just x
+    try !m !n
+      | m > n = pure Nothing
+      | otherwise = tryOne m `branch` try (m + 1) n
 
 -- | Create an `AntiGen` from a positive and a negative `AntiGen` generator
 (||!) :: MonadAntiGen m => m a -> m a -> m a
