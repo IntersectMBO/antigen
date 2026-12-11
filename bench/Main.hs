@@ -1,6 +1,5 @@
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE RecordWildCards #-}
 
 module Main (main) where
 
@@ -12,7 +11,7 @@ import Test.AntiGen ((|!))
 import Test.AntiGen.Internal (
   AntiGen,
   PartialGen (..),
-  ZapResult (..),
+  ZapAttempt (..),
   evalPartial,
   evalToPartial,
   withAnnotation,
@@ -47,22 +46,27 @@ bindListAnnotated n
         [] -> error "Got empty list"
 
 -- | Evaluate the generator and zap it at the given cutoff weight
-zapGenAt :: Int -> AntiGen a -> Gen (ZapResult a)
+zapGenAt :: Int -> AntiGen a -> Gen (ZapAttempt (Maybe a))
 zapGenAt i gen = do
   tree <- fromF . unPartialGen <$> evalToPartial gen
   fmap evalPartial <$> zapAt (fromIntegral i) tree
 
--- | Force the annotation and the zapped count as well as the value
-forceAll :: ZapResult a -> (a, Int)
-forceAll ZapResult {..} = zrAnnotation `deepseq` (zrValue, zrZapped)
+-- | The benchmarks always pick a cutoff that hits a decision point, so a failed
+-- zap means the benchmark is measuring the wrong thing
+attemptValue :: ZapAttempt a -> a
+attemptValue = either (error . ("Zap failed: " <>) . show) id . zapAttemptResult
+
+-- | Force the annotation as well as the value
+forceAll :: ZapAttempt a -> a
+forceAll attempt = zapAttemptAnnotation attempt `deepseq` attemptValue attempt
 
 -- Only force the value
 bindListZapValue :: Int -> Int -> Benchmarkable
 bindListZapValue len i =
-  nfIO . generate . variant (12345 :: Int) . fmap zrValue $
+  nfIO . generate . variant (12345 :: Int) . fmap attemptValue $
     zapGenAt i (bindList len)
 
--- Force value, annotation, and zapped count
+-- Force value and annotation
 bindListZapAll :: Int -> Int -> Benchmarkable
 bindListZapAll len i =
   nfIO . generate . variant (12345 :: Int) . fmap forceAll $
@@ -71,7 +75,7 @@ bindListZapAll len i =
 -- Annotated versions
 annotatedZapValue :: Int -> Int -> Benchmarkable
 annotatedZapValue len i =
-  nfIO . generate . variant (12345 :: Int) . fmap zrValue $
+  nfIO . generate . variant (12345 :: Int) . fmap attemptValue $
     zapGenAt i (bindListAnnotated len)
 
 annotatedZapAll :: Int -> Int -> Benchmarkable
