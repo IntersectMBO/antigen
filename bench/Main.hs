@@ -5,18 +5,20 @@
 module Main (main) where
 
 import Control.DeepSeq (deepseq)
+import Control.Monad.Free.Church (fromF)
 import Criterion.Main (Benchmarkable, bench, bgroup, defaultMain, nfIO)
 import qualified Data.Text as T
 import Test.AntiGen ((|!))
 import Test.AntiGen.Internal (
   AntiGen,
+  PartialGen (..),
   ZapResult (..),
   evalPartial,
   evalToPartial,
   withAnnotation,
   zapAt,
  )
-import Test.QuickCheck (Arbitrary (..), generate)
+import Test.QuickCheck (Arbitrary (..), Gen, generate)
 import Test.QuickCheck.GenT (MonadGen (..))
 
 bindList :: Int -> AntiGen [Int]
@@ -44,34 +46,38 @@ bindListAnnotated n
           pure $ y : x : xs
         [] -> error "Got empty list"
 
+-- | Evaluate the generator and zap it at the given cutoff weight
+zapGenAt :: Int -> AntiGen a -> Gen (ZapResult a)
+zapGenAt i gen = do
+  tree <- fromF . unPartialGen <$> evalToPartial gen
+  fmap evalPartial <$> zapAt (fromIntegral i) tree
+
+-- | Force the annotation and the zapped count as well as the value
+forceAll :: ZapResult a -> (a, Int)
+forceAll ZapResult {..} = zrAnnotation `deepseq` (zrValue, zrZapped)
+
 -- Only force the value
 bindListZapValue :: Int -> Int -> Benchmarkable
 bindListZapValue len i =
-  nfIO . generate . variant (12345 :: Int) . fmap (evalPartial . zrValue) $
-    zapAt (fromIntegral i) =<< evalToPartial (bindList len)
+  nfIO . generate . variant (12345 :: Int) . fmap zrValue $
+    zapGenAt i (bindList len)
 
 -- Force value, annotation, and zapped count
 bindListZapAll :: Int -> Int -> Benchmarkable
 bindListZapAll len i =
   nfIO . generate . variant (12345 :: Int) . fmap forceAll $
-    zapAt (fromIntegral i) =<< evalToPartial (bindList len)
-  where
-    forceAll ZapResult {..} =
-      zrAnnotation `deepseq` (evalPartial zrValue, zrZapped)
+    zapGenAt i (bindList len)
 
 -- Annotated versions
 annotatedZapValue :: Int -> Int -> Benchmarkable
 annotatedZapValue len i =
-  nfIO . generate . variant (12345 :: Int) . fmap (evalPartial . zrValue) $
-    zapAt (fromIntegral i) =<< evalToPartial (bindListAnnotated len)
+  nfIO . generate . variant (12345 :: Int) . fmap zrValue $
+    zapGenAt i (bindListAnnotated len)
 
 annotatedZapAll :: Int -> Int -> Benchmarkable
 annotatedZapAll len i =
   nfIO . generate . variant (12345 :: Int) . fmap forceAll $
-    zapAt (fromIntegral i) =<< evalToPartial (bindListAnnotated len)
-  where
-    forceAll ZapResult {..} =
-      zrAnnotation `deepseq` (evalPartial zrValue, zrZapped)
+    zapGenAt i (bindListAnnotated len)
 
 main :: IO ()
 main =
