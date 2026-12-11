@@ -9,6 +9,10 @@ module Main (main) where
 import Control.Applicative (Alternative (..))
 import Control.Monad (guard, replicateM, void)
 import Control.Monad.Free.Church (fromF)
+import Control.Monad.Trans.Except (runExceptT, throwE)
+import qualified Control.Monad.Trans.RWS.CPS as RWS
+import qualified Control.Monad.Trans.State.Strict as State
+import qualified Control.Monad.Trans.Writer.CPS as Writer
 import Data.Data (Proxy (..))
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -18,15 +22,18 @@ import Paths_antigen (getDataDir)
 import System.FilePath ((</>))
 import Test.AntiGen (
   AntiGen,
+  MonadAntiGen (..),
   antiChoose,
   antiChooseBounded,
   antiNegative,
   antiNonNegative,
   antiNonPositive,
   antiPositive,
+  discardBranch,
   faultyBool,
   faultyNum,
   faultyTry,
+  guardBranch,
   replicateMNorm,
   reweigh,
   runAntiGen,
@@ -537,6 +544,37 @@ alternativeSpec =
               .&&. x > 0
               .&&. (y <= 0) === (zapAnnotations result == ["robust" :| []])
 
+branchSpec :: Spec
+branchSpec =
+  describe "branch" $ do
+    prop "guardBranch fails generation through a transformer" $ do
+      result <- zapAntiGenResult 0 $ State.evalStateT (guardBranch False) ()
+      pure $ result === ZapInitFailed
+    prop "StateT runs the right side from the starting state" $ do
+      res <-
+        runAntiGen $
+          State.runStateT (branch (State.put 1 >> discardBranch) State.get) (0 :: Int)
+      pure $ res === (0, 0)
+    prop "WriterT drops the output of the failed side" $ do
+      res <-
+        runAntiGen . Writer.runWriterT $
+          branch (Writer.tell ["left" :: String] >> discardBranch) (Writer.tell ["right"])
+      pure $ res === ((), ["right"])
+    prop "RWST runs the right side from the starting state and drops the failed side's output" $ do
+      res <-
+        runAntiGen $
+          RWS.runRWST
+            ( branch
+                (RWS.tell ["left" :: String] >> RWS.put 1 >> discardBranch)
+                (RWS.tell ["right"] >> RWS.get)
+            )
+            ()
+            (0 :: Int)
+      pure $ res === (0, 0, ["right"])
+    prop "ExceptT treats Left as success" $ do
+      res <- runAntiGen . runExceptT $ branch (throwE ("left" :: String)) (pure ())
+      pure $ res === Left "left"
+
 -- | Golden test that doesn't create actual files
 golden :: String -> String -> IO (Golden String)
 golden name actual = do
@@ -649,4 +687,5 @@ main = hspec $ do
     utilsSpec
     withAnnotationSpec
     alternativeSpec
+    branchSpec
     prettyZapResultSpec

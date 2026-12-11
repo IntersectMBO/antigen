@@ -47,6 +47,7 @@ library
       text >= 2.0 && < 2.2,
       quickcheck-transformer >= 0.3.1 && < 0.4,
       mtl >= 2.3.1 && < 2.4,
+      transformers >= 0.5.6 && < 0.7,
     hs-source-dirs:   src
     default-language: Haskell2010
 
@@ -68,6 +69,7 @@ test-suite antigen-test
       QuickCheck,
       quickcheck-transformer,
       text,
+      transformers,
 
 benchmark bench
   import: warnings
