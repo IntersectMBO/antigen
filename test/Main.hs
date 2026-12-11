@@ -29,6 +29,8 @@ import Test.AntiGen (
   antiNonNegative,
   antiNonPositive,
   antiPositive,
+  commitSuchThat,
+  commitSuchThatMaybe,
   discardBranch,
   faultyBool,
   faultyNum,
@@ -544,6 +546,28 @@ alternativeSpec =
               .&&. x > 0
               .&&. (y <= 0) === (zapAnnotations result == ["robust" :| []])
 
+commitSuchThatSpec :: Spec
+commitSuchThatSpec =
+  describe "commitSuchThat" $ do
+    prop "generates values that satisfy the predicate" $ do
+      x <- runAntiGen $ commitSuchThat antiGenPositive even
+      pure $ even x .&&. x > 0
+    prop "keeps only the decision points of the accepted attempt" $ do
+      n <- decisionPoints $ commitSuchThat antiGenPositive even
+      pure $ n === 1
+    prop "a zap that breaks the predicate is rejected" $ do
+      result <- zapAntiGenResult 1 $ commitSuchThat antiGenPositive even
+      pure . counterexample (T.unpack $ prettyZapResult result) $
+        case (map zapAttemptResult (attemptsOf result), zapLastValue result) of
+          ([Right _], Just x) -> even x .&&. x <= 0
+          ([Left NoValidBranch], Just x) -> even x .&&. x > 0
+          _ -> property False
+    prop "commitSuchThatMaybe gives Nothing and keeps no decision points when nothing passes" $ do
+      let gen = commitSuchThatMaybe antiGenPositive (const False)
+      x <- runAntiGen gen
+      n <- decisionPoints gen
+      pure $ x === Nothing .&&. n === 0
+
 branchSpec :: Spec
 branchSpec =
   describe "branch" $ do
@@ -687,5 +711,6 @@ main = hspec $ do
     utilsSpec
     withAnnotationSpec
     alternativeSpec
+    commitSuchThatSpec
     branchSpec
     prettyZapResultSpec
