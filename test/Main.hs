@@ -33,6 +33,7 @@ import Test.AntiGen (
   (||!),
  )
 import Test.AntiGen.Internal (
+  ZapAttempt (..),
   ZapResult (..),
   countDecisionPoints,
   evalToPartial,
@@ -169,6 +170,17 @@ annotationThenDecision = do
 
 decisionPoints :: AntiGen a -> Gen Int
 decisionPoints g = countDecisionPoints <$> evalToPartial g
+
+attemptsOf :: ZapResult a -> [ZapAttempt a]
+attemptsOf (ZapResult _ as) = as
+attemptsOf ZapInitFailed = []
+
+zrZapped :: ZapResult a -> Int
+zrZapped res = length [() | ZapAttempt (Right _) _ <- attemptsOf res]
+
+-- | Annotation paths of the zaps that succeeded, leaving out unannotated ones
+zrAnnotation :: ZapResult a -> [NonEmpty T.Text]
+zrAnnotation res = [a :| as | ZapAttempt (Right _) (a : as) <- attemptsOf res]
 
 noneOf :: [Bool] -> Property
 noneOf [] = property True
@@ -477,38 +489,39 @@ prettyZapResultSpec =
       golden "no_zaps" $
         T.unpack $
           prettyZapResult $
-            ZapResult () [] 0
+            ZapResult () []
     it "single zap without annotation" $
       golden "single_zap_no_annotation" $
         T.unpack $
           prettyZapResult $
-            ZapResult () [] 1
+            ZapResult () [zapped []]
     it "single zap with simple annotation" $
       golden "single_zap_simple" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["positive" :| []] 1
+            ZapResult () [zapped ["positive"]]
     it "single zap with nested annotation" $
       golden "single_zap_nested" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["root" :| ["child", "leaf"]] 1
+            ZapResult () [zapped ["root", "child", "leaf"]]
     it "multiple zaps with annotations" $
       golden "multiple_zaps" $
         T.unpack $
           prettyZapResult $
             ZapResult
               ()
-              [ "user" :| ["name"]
-              , "user" :| ["email"]
-              , "address" :| ["street"]
+              [ zapped ["user", "name"]
+              , zapped ["user", "email"]
+              , zapped ["address", "street"]
               ]
-              3
     it "zaps with mixed annotated and unannotated" $
       golden "mixed_annotations" $
         T.unpack $
           prettyZapResult $
-            ZapResult () ["annotated" :| []] 3
+            ZapResult () [zapped ["annotated"], zapped [], zapped []]
+  where
+    zapped = ZapAttempt (Right ())
 
 main :: IO ()
 main = hspec $ do

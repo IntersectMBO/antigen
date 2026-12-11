@@ -11,7 +11,6 @@
 
 module Test.AntiGen (
   AntiGen,
-  ZapResult (..),
   MonadAntiGen (..),
   (|!),
   (#!),
@@ -24,6 +23,16 @@ module Test.AntiGen (
   annotate,
   scaleWeight,
   reweigh,
+
+  -- * Zapping result
+  ZapResult (..),
+  ZapAttempt (..),
+  ZapFailureReason (..),
+  zapInitialValue,
+  zapAttempts,
+  zapLastValue,
+  zapLastZap,
+  successfulZapCount,
 
   -- * Normalized monad combinators
   replicateMNorm,
@@ -51,12 +60,19 @@ import System.Random (Random)
 import Test.AntiGen.Class (MonadAntiGen (..), annotate, reweigh, scaleWeight, (#!), (|!))
 import Test.AntiGen.Internal (
   AntiGen,
+  ZapAttempt (..),
+  ZapFailureReason (..),
   ZapResult (..),
   prettyZapResult,
   runAntiGen,
+  successfulZapCount,
   withAnnotation,
   zapAntiGen,
   zapAntiGenResult,
+  zapAttempts,
+  zapInitialValue,
+  zapLastValue,
+  zapLastZap,
  )
 import Test.QuickCheck (
   Arbitrary (..),
