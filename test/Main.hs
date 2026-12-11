@@ -167,6 +167,9 @@ annotationThenDecision = do
   b <- antiPositive -- should have empty annotation
   pure (a, b)
 
+decisionPoints :: AntiGen a -> Gen Int
+decisionPoints g = countDecisionPoints <$> evalToPartial g
+
 noneOf :: [Bool] -> Property
 noneOf [] = property True
 noneOf (x : xs) = not x .&&. noneOf xs
@@ -512,14 +515,12 @@ main = hspec $ do
   describe "AntiGen" $ do
     describe "treeDepth" $ do
       prop "pure has depth of zero" $ do
-        pt <- evalToPartial $ pure ()
-        pure $ countDecisionPoints pt `shouldBe` 0
+        n <- decisionPoints $ pure ()
+        pure $ n `shouldBe` 0
       prop "single bind has depth of one, right identity holds" $ do
-        let
-          m = return =<< antiGenPositive
-        pt <- evalToPartial m
-        pt' <- evalToPartial antiGenPositive
-        pure $ countDecisionPoints pt === countDecisionPoints pt' .&&. countDecisionPoints pt === 1
+        n <- decisionPoints $ return =<< antiGenPositive
+        n' <- decisionPoints antiGenPositive
+        pure $ n === n' .&&. n === 1
     zapAntiGenSpec
     describe "runAntiGen" $ do
       prop "runAntiGen . liftGen == id" $
