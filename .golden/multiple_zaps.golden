@@ -1,5 +1,4 @@
-Zapped 3 decision points
-Annotations:
-  - user.name
-  - user.email
-  - address.street
+Zaps:
+  1. zapped: user.name
+  2. zapped: user.email
+  3. zapped: address.street
