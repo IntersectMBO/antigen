@@ -98,7 +98,7 @@ import Test.QuickCheck (
   NonZero (..),
   Positive (..),
  )
-import Test.QuickCheck.GenT (MonadGen (..), listOf1, oneof, suchThat)
+import Test.QuickCheck.GenT (MonadGen (..), listOf1, oneof)
 
 -- | Returns the provided number.
 --
@@ -106,8 +106,8 @@ import Test.QuickCheck.GenT (MonadGen (..), listOf1, oneof, suchThat)
 faultyNum :: (Eq a, Num a, Arbitrary a, MonadAntiGen m) => a -> m a
 faultyNum n = pure n |! ((n +) . getNonZero <$> arbitrary)
 
-faultyNumRange :: (Random a, Eq a, MonadAntiGen m) => a -> (a, a) -> m a
-faultyNumRange n rng = pure n |! (choose rng `suchThat` (/= n))
+faultyNumRange :: (Random a, Eq a, MonadGen m, MonadAntiGen m) => a -> (a, a) -> m a
+faultyNumRange n rng = pure n ||! (choose rng `commitSuchThat` (/= n))
 
 -- | Returns the provided `Bool`.
 --
@@ -148,7 +148,7 @@ antiChooseBounded rng = antiChoose rng (minBound, maxBound)
 -- Negative: Generates an arbitrary value that is different from the provided
 -- value.
 --
--- Warning: It uses `suchThat`, so using it on small types might end up
+-- Warning: It uses `commitSuchThat`, so using it on small types might end up
 -- discarding many values.
 faultyTry :: (Eq a, Arbitrary a, MonadGen m, MonadAntiGen m) => a -> m a
 faultyTry a = faultyTryGen a $ liftGen arbitrary
@@ -158,10 +158,10 @@ faultyTry a = faultyTryGen a $ liftGen arbitrary
 -- Negative: Use the generator to generate a random value that is different
 -- from the provided value.
 --
--- Warning: It uses `suchThat`, so using it on small types might end up
+-- Warning: It uses `commitSuchThat`, so using it on small types might end up
 -- discarding many values.
 faultyTryGen :: (Eq a, MonadAntiGen m, MonadGen m) => a -> m a -> m a
-faultyTryGen a gen = pure a ||! (gen `suchThat` (/= a))
+faultyTryGen a gen = pure a ||! (gen `commitSuchThat` (/= a))
 
 -- | Returns a positive number
 --

@@ -2,6 +2,7 @@
 
 ## 0.6.0.0
 
+* Add `MonadGen m` constraint to `faultyNumRange`
 * Add `branch` to `MonadAntiGen`
 * Add `Alternative` instance for `AntiGen`
 * Add `discardBranch`, `guardBranch`, `commitSuchThat` and `commitSuchThatMaybe`
