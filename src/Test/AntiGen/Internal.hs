@@ -8,6 +8,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module Test.AntiGen.Internal (
@@ -31,6 +32,7 @@ module Test.AntiGen.Internal (
   zapAt,
   withAnnotation,
   withScaledWeight,
+  withSensor,
 ) where
 
 import Control.Applicative (Alternative (..), asum)
@@ -64,6 +66,7 @@ data AntiGenF next where
   DecisionPoint :: Gen t -> Maybe (Gen t) -> Float -> (t -> next) -> AntiGenF next
   Annotate :: Text -> AntiGen t -> (t -> next) -> AntiGenF next
   Reweigh :: (Float -> Float) -> AntiGen t -> (t -> next) -> AntiGenF next
+  Sensor :: AntiGen t -> ((Bool, t) -> next) -> AntiGenF next
 
 instance Functor AntiGenF where
   fmap _ GenFailed = GenFailed
@@ -71,6 +74,7 @@ instance Functor AntiGenF where
   fmap f (DecisionPoint p n w c) = DecisionPoint p n w $ f . c
   fmap f (Annotate ann inner c) = Annotate ann inner $ f . c
   fmap f (Reweigh g inner c) = Reweigh g inner $ f . c
+  fmap f (Sensor inner c) = Sensor inner $ f . c
 
 newtype AntiGen a = AntiGen (F AntiGenF a)
   deriving (Functor, Applicative, Monad, MonadFree AntiGenF)
@@ -88,6 +92,7 @@ mapGen f (AntiGen (F m)) = m pure $ \case
   DecisionPoint pos neg w c -> wrap $ DecisionPoint (f pos) (f <$> neg) w c
   Annotate ann inner c -> wrap $ Annotate ann (mapGen f inner) c
   Reweigh g inner c -> wrap $ Reweigh g (mapGen f inner) c
+  Sensor inner c -> wrap $ Sensor (mapGen f inner) c
 
 instance MonadGen AntiGen where
   liftGen g = AntiGen $ F $ \p b -> b $ DecisionPoint g Nothing 1 p
@@ -106,6 +111,9 @@ withAnnotation ann inner = wrap $ Annotate ann inner pure
 
 withScaledWeight :: (Float -> Float) -> AntiGen a -> AntiGen a
 withScaledWeight rw inner = wrap $ Reweigh rw inner pure
+
+withSensor :: AntiGen a -> AntiGen (Bool, a)
+withSensor x = wrap $ Sensor x pure
 
 data PartialGenF next where
   PartialGenF ::
@@ -129,48 +137,55 @@ newtype PartialGen a = PartialGen (MaybeT (F PartialGenF) a)
 
 evalToPartial :: AntiGen a -> Gen (PartialGen a)
 evalToPartial (AntiGen (F m)) = MkGen $ \qcGen sz ->
-  m kp kf Seq.empty id qcGen sz
+  m kp kf Seq.empty id False qcGen sz
   where
-    kp :: a -> Seq Text -> (Float -> Float) -> QCGen -> Int -> PartialGen a
-    kp x _ _ _ _ = pure x
+    kp :: a -> Seq Text -> (Float -> Float) -> Bool -> QCGen -> Int -> PartialGen a
+    kp x _ _ _ _ _ = pure x
+
+    kpFlag :: a -> Seq Text -> (Float -> Float) -> Bool -> QCGen -> Int -> PartialGen (Bool, a)
+    kpFlag x _ _ y _ _ = pure (y, x)
 
     kf ::
-      AntiGenF (Seq Text -> (Float -> Float) -> QCGen -> Int -> PartialGen a) ->
+      AntiGenF (Seq Text -> (Float -> Float) -> Bool -> QCGen -> Int -> PartialGen a) ->
       Seq Text ->
       (Float -> Float) ->
+      Bool ->
       QCGen ->
       Int ->
       PartialGen a
-    kf step path rw qcGen sz =
+    kf step path rw flag qcGen sz =
       let (qcGenInner, qcGenCont) = splitGen qcGen
        in case step of
             GenFailed -> empty
             Branch l r cont -> do
               let
                 (qcGenLeft, qcGenRight) = splitGen qcGenInner
-                evalBranch (AntiGen (F m')) gen = m' kp kf path rw gen sz
+                evalBranch (AntiGen (F m')) gen = m' kpFlag kf path rw flag gen sz
                 lRes = evalBranch l qcGenLeft
-              t <-
+              (flag', t) <-
                 if isJust (evalPartial lRes)
                   then lRes
                   else evalBranch r qcGenRight
-              cont t path rw qcGenCont sz
-            DecisionPoint activeGen altGen w cont ->
+              cont t path rw flag' qcGenCont sz
+            DecisionPoint activeGen altGen w cont -> do
               wrap $
                 PartialGenF
-                  { dpValue = unGen activeGen qcGenInner sz
-                  , dpActiveGen = activeGen
-                  , dpAlternativeGen = altGen
+                  { dpValue = (False, unGen activeGen qcGenInner sz)
+                  , dpActiveGen = (False,) <$> activeGen
+                  , dpAlternativeGen = fmap (True,) <$> altGen
                   , dpAnnotation = path
                   , dpWeight = rw w
-                  , dpContinuation = \v -> cont v path rw qcGenCont sz
+                  , dpContinuation = \(flag', v) -> cont v path rw (flag || flag') qcGenCont sz
                   }
             Annotate ann (AntiGen (F inner)) cont -> do
-              t <- inner kp kf (path :|> ann) rw qcGenInner sz
-              cont t path rw qcGenCont sz
+              (flag', t) <- inner kpFlag kf (path :|> ann) rw flag qcGenInner sz
+              cont t path rw flag' qcGenCont sz
             Reweigh g (AntiGen (F inner)) cont -> do
-              t <- inner kp kf path (rw . g) qcGenInner sz
-              cont t path rw qcGenCont sz
+              (flag', t) <- inner kpFlag kf path (rw . g) flag qcGenInner sz
+              cont t path rw flag' qcGenCont sz
+            Sensor (AntiGen (F inner)) cont -> do
+              (flag', t) <- inner kpFlag kf path rw False qcGenInner sz
+              cont (flag', t) path rw (flag || flag') qcGenCont sz
 
 countDecisionPoints :: PartialGen a -> Int
 countDecisionPoints (PartialGen (MaybeT (F m))) = m (const 0) $ \dp@PartialGenF {..} ->

@@ -50,6 +50,28 @@ class Monad m => MonadAntiGen m where
   -- @
   branch :: m a -> m a -> m a
 
+  -- | @sense m@ runs @m@ and also returns whether a decision point inside @m@
+  -- was zapped.
+  --
+  -- Zaps before or after @m@ are not counted, and neither is a zap that was
+  -- undone because it made the rest of the generator fail. When @sense@ blocks
+  -- are nested, a zap is reported by every block it is inside of.
+  --
+  -- For example, a generator can return whether its value should be accepted:
+  --
+  -- @
+  -- do
+  --   (zapped, n) <- sense antiPositive
+  --   pure (n, not zapped)
+  -- @
+  --
+  -- Instances must run @m@ inside the base monad's @sense@, and satisfy
+  --
+  -- @
+  -- sense ('liftAntiGen' a) = 'liftAntiGen' (sense a)
+  -- @
+  sense :: m a -> m (Bool, a)
+
 annotate :: MonadAntiGen m => Text -> m a -> m a
 annotate m = mapAntiGen $ withAnnotation m
 
@@ -67,6 +89,7 @@ instance MonadAntiGen AntiGen where
   liftAntiGen = id
   mapAntiGen f = f
   branch = (<|>)
+  sense = withSensor
 
 reweigh :: MonadAntiGen m => Float -> m a -> m a
 reweigh w = scaleWeight $ const w
@@ -108,53 +131,64 @@ instance MonadAntiGen m => MonadAntiGen (ExceptT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = mapExceptT $ mapAntiGen f
   branch l r = ExceptT $ branch (runExceptT l) (runExceptT r)
+  sense = mapExceptT (fmap sequence . sense)
 
 instance MonadAntiGen m => MonadAntiGen (IdentityT m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = mapIdentityT $ mapAntiGen f
   branch l r = IdentityT $ branch (runIdentityT l) (runIdentityT r)
+  sense = mapIdentityT sense
 
 instance MonadAntiGen m => MonadAntiGen (Lazy.StateT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = Lazy.mapStateT $ mapAntiGen f
   branch l r = Lazy.StateT $ \s -> branch (Lazy.runStateT l s) (Lazy.runStateT r s)
+  sense = Lazy.mapStateT (fmap (\(f, (a, e)) -> ((f, a), e)) . sense)
 
 instance MonadAntiGen m => MonadAntiGen (Strict.StateT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = Strict.mapStateT $ mapAntiGen f
   branch l r = Strict.StateT $ \s -> branch (Strict.runStateT l s) (Strict.runStateT r s)
+  sense = Strict.mapStateT (fmap (\(f, (a, e)) -> ((f, a), e)) . sense)
 
 instance (MonadAntiGen m, Monoid e) => MonadAntiGen (Lazy.WriterT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = Lazy.mapWriterT $ mapAntiGen f
   branch l r = Lazy.WriterT $ branch (Lazy.runWriterT l) (Lazy.runWriterT r)
+  sense = Lazy.mapWriterT (fmap (\(f, (a, e)) -> ((f, a), e)) . sense)
 
 instance (MonadAntiGen m, Monoid e) => MonadAntiGen (Strict.WriterT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = Strict.mapWriterT $ mapAntiGen f
   branch l r = Strict.WriterT $ branch (Strict.runWriterT l) (Strict.runWriterT r)
+  sense = Strict.mapWriterT (fmap (\(f, (a, e)) -> ((f, a), e)) . sense)
 
 instance (MonadAntiGen m, Monoid e) => MonadAntiGen (CPS.WriterT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = CPS.mapWriterT $ mapAntiGen f
   branch l r = CPS.writerT $ branch (CPS.runWriterT l) (CPS.runWriterT r)
+  sense = CPS.mapWriterT (fmap (\(f, (a, e)) -> ((f, a), e)) . sense)
 
 instance MonadAntiGen m => MonadAntiGen (ReaderT e m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = mapReaderT $ mapAntiGen f
   branch l r = ReaderT $ \e -> branch (runReaderT l e) (runReaderT r e)
+  sense = mapReaderT sense
 
 instance (MonadAntiGen m, Monoid w) => MonadAntiGen (LazyRWS.RWST r w s m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = LazyRWS.mapRWST $ mapAntiGen f
   branch l r = LazyRWS.RWST $ \e s -> branch (LazyRWS.runRWST l e s) (LazyRWS.runRWST r e s)
+  sense = LazyRWS.mapRWST (fmap (\(f, (a, s, w)) -> ((f, a), s, w)) . sense)
 
 instance (MonadAntiGen m, Monoid w) => MonadAntiGen (StrictRWS.RWST r w s m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = StrictRWS.mapRWST $ mapAntiGen f
   branch l r = StrictRWS.RWST $ \e s -> branch (StrictRWS.runRWST l e s) (StrictRWS.runRWST r e s)
+  sense = StrictRWS.mapRWST (fmap (\(f, (a, s, w)) -> ((f, a), s, w)) . sense)
 
 instance (MonadAntiGen m, Monoid w) => MonadAntiGen (CPSRWS.RWST r w s m) where
   liftAntiGen = lift . liftAntiGen
   mapAntiGen f = CPSRWS.mapRWST $ mapAntiGen f
   branch l r = CPSRWS.rwsT $ \e s -> branch (CPSRWS.runRWST l e s) (CPSRWS.runRWST r e s)
+  sense = CPSRWS.mapRWST (fmap (\(f, (a, s, w)) -> ((f, a), s, w)) . sense)
