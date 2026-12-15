@@ -4,6 +4,7 @@
 
 * Add `MonadGen m` constraint to `faultyNumRange`
 * Add `branch` to `MonadAntiGen`
+* Add `sense` to `MonadAntiGen`
 * Add `Alternative` instance for `AntiGen`
 * Add `discardBranch`, `guardBranch`, `commitSuchThat` and `commitSuchThatMaybe`
 * `runAntiGen` and `zapAntiGen` discard the test case if generation fails

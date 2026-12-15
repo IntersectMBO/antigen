@@ -596,6 +596,71 @@ branchSpec =
       res <- runAntiGen . runExceptT $ branch (throwE ("left" :: String)) (pure ())
       pure $ res === Left "left"
 
+senseSpec :: Spec
+senseSpec =
+  describe "sense" $ do
+    prop "reports no zap when nothing is zapped" $ do
+      (z, x) <- runAntiGen $ sense antiGenPositive
+      pure $ z === False .&&. x > 0
+    prop "reports a zap inside the block" $ do
+      (z, x) <- zapAntiGen 1 $ sense antiGenPositive
+      pure $ z === True .&&. x <= 0
+    prop "reports a zap of any decision point in the block" $ do
+      (z, _) <- zapAntiGen 1 . sense $ (,) <$> antiGenPositive <*> antiGenPositive
+      pure $ z === True
+    prop "a later decision point in the block does not hide a zap" $ do
+      (z, (x, _)) <- zapAntiGen 1 . sense $ (,) <$> antiGenPositive <*> liftGen (arbitrary @Int)
+      pure $ z === True .&&. x <= 0
+    prop "reports a zap inside an annotation" $ do
+      (z, _) <- zapAntiGen 1 . sense $ withAnnotation "x" antiGenPositive
+      pure $ z === True
+    prop "reports a zap inside a reweighed block" $ do
+      (z, _) <- zapAntiGen 1 . sense $ reweigh 2 antiGenPositive
+      pure $ z === True
+    prop "reports a zap inside a branch" $ do
+      (z, _) <- zapAntiGen 1 . sense $ empty <|> antiGenPositive
+      pure $ z === True
+    prop "only reports zaps inside the block" $ do
+      (_, (z, b), _) <-
+        zapAntiGen 1 $ (,,) <$> antiGenPositive <*> sense antiGenPositive <*> antiGenPositive
+      pure $ z === (b <= 0)
+    prop "an inner zap is reported by both nested blocks" $ do
+      (outer, (inner, _)) <- zapAntiGen 1 . sense $ sense antiGenPositive
+      pure $ outer === True .&&. inner === True
+    prop "a zap is still reported after a second zap elsewhere" $ do
+      ((z, _), _) <- zapAntiGen 2 $ (,) <$> sense antiGenPositive <*> antiGenPositive
+      pure $ z === True
+    prop "an undone zap is not reported" $ do
+      result <- zapAntiGenResult 1 . sense $ do
+        x <- antiGenPositive
+        guardBranch (x > 0)
+        pure x
+      pure $ (fst <$> zapLastValue result) === Just False
+    prop "a zap inside commitSuchThat is reported only if it is kept" $ do
+      (z, x) <- zapAntiGen 1 . sense $ commitSuchThat antiGenPositive even
+      pure $ z === (x <= 0)
+    prop "does not change which decision points can be zapped" $ do
+      result <- zapAntiGenResult 1 . sense $ reweigh 0 antiGenPositive
+      pure $ map zapAttemptResult (attemptsOf result) === [Left InsufficientDecisionPoints]
+    prop "does not change annotations" $ do
+      result <-
+        zapAntiGenResult 1 . withAnnotation "outer" . sense $
+          withAnnotation "inner" antiGenPositive
+      pure $ zrAnnotation result === ["outer" :| ["inner"]]
+    prop "works through StateT" $ do
+      ((z, x), s) <-
+        zapAntiGen 1 $
+          State.runStateT (sense $ liftAntiGen antiGenPositive >>= \x -> State.put x >> pure x) 0
+      pure $ z === True .&&. x === s .&&. x <= 0
+    prop "works through WriterT" $ do
+      ((z, ()), w) <-
+        zapAntiGen 1 . Writer.runWriterT . sense $
+          liftAntiGen antiGenPositive >>= \x -> Writer.tell [x]
+      pure $ z === True .&&. map (<= 0) w === [True]
+    prop "works through ExceptT" $ do
+      res <- zapAntiGen 1 . runExceptT @String . sense $ liftAntiGen antiGenPositive
+      pure $ (fst <$> res) === Right True
+
 -- | Golden test that doesn't create actual files
 golden :: String -> String -> IO (Golden String)
 golden name actual = do
@@ -710,4 +775,5 @@ main = hspec $ do
     alternativeSpec
     commitSuchThatSpec
     branchSpec
+    senseSpec
     prettyZapResultSpec
